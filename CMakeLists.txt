@@ -1,11 +1,15 @@
 cmake_minimum_required(VERSION 3.22)
 project(BatchDaddyDesktop VERSION 0.1.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    add_compile_options(/utf-8)
+    add_compile_definitions(NOMINMAX)
+endif()
 
 option(BD_ENABLE_VULKAN "Build llama.cpp with Vulkan GPU backend" ON)
 option(BD_ENABLE_CUDA "Build llama.cpp with CUDA backend (requires CUDA toolkit)" OFF)

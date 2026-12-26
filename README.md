@@ -1,6 +1,6 @@
 # BatchDaddy Desktop
 
-Cross-platform **C++20 + Qt 6** desktop worker for the BatchDaddy tracker. It runs the same protocol as NPU King on Android — register, join company, heartbeat, claim tasks, verify results, earn company coins — with desktop GPU/CPU inference, Tesseract OCR, and model management.
+Cross-platform **C++17 + Qt 6** desktop worker for the BatchDaddy tracker. It runs the same protocol as NPU King on Android — register, join company, heartbeat, claim tasks, verify results, earn company coins — with desktop GPU/CPU inference, Tesseract OCR, and model management.
 
 ## Features (0.1.0)
 
@@ -16,7 +16,7 @@ Cross-platform **C++20 + Qt 6** desktop worker for the BatchDaddy tracker. It ru
 
 ## Build
 
-Dependencies: C++20 compiler, CMake ≥ 3.22, Qt 6.4+ (Core, Gui, Widgets, Pdf), OpenSSL, libcurl, nlohmann-json, Vulkan SDK/headers + `glslc` (for GPU build), Tesseract 5 + `eng.traineddata` at runtime (link not required; the app invokes the Tesseract CLI and bundles/auto-detects its path).
+Dependencies: C++17 compiler, CMake ≥ 3.22, Qt 6.4+ (Core, Gui, Widgets, Pdf), OpenSSL, libcurl, nlohmann-json, Vulkan SDK/headers + `glslc` (for GPU build), Tesseract 5 + `eng.traineddata` at runtime (link not required; the app invokes the Tesseract CLI and bundles/auto-detects its path).
 
 ```bash
 # Linux
