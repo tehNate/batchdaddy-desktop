@@ -1,88 +1,14 @@
 #include "core/api_client.h"
-#include <curl/curl.h>
-#include <chrono>
-#include <cstdio>
-#include <fstream>
-#include <mutex>
-#include <sstream>
-#include <thread>
+#include <QEventLoop>
+#include <QFile>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QTimer>
+#include <QUrl>
 
 namespace bd {
-static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
-    auto* out = static_cast<std::string*>(userdata);
-    out->append(ptr, size * nmemb);
-    return size * nmemb;
-}
-struct ProgressCtx {
-    const std::function<void(long long, long long)>* cb;
-    std::chrono::steady_clock::time_point last{};
-};
-static int xferCb(void* p, curl_off_t dltotal, curl_off_t dlnow, curl_off_t, curl_off_t) {
-    auto* ctx = static_cast<ProgressCtx*>(p);
-    if (ctx->cb && *ctx->cb) {
-        auto now = std::chrono::steady_clock::now();
-        if (now - ctx->last > std::chrono::milliseconds(200) || (dltotal > 0 && dlnow >= dltotal)) {
-            ctx->last = now;
-            (*ctx->cb)((long long)dlnow, (long long)dltotal);
-        }
-    }
-    return 0;
-}
-static std::once_flag g_curlOnce;
-ApiClient::ApiClient(std::string primary, std::string fallback)
-    : primary_(std::move(primary)), fallback_(std::move(fallback)) {
-    std::call_once(g_curlOnce, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
-}
-static std::string trimSlash(std::string s) {
-    while (!s.empty() && s.back() == '/') s.pop_back();
-    return s;
-}
-ApiResponse ApiClient::request(const std::string& method, const std::string& path,
-                               const std::string& body, const std::vector<std::string>& headers) {
-    ApiResponse resp;
-    std::vector<std::string> roots = {trimSlash(primary_)};
-    if (!fallback_.empty()) roots.push_back(trimSlash(fallback_));
-    for (size_t ri = 0; ri < roots.size(); ++ri) {
-        CURL* curl = curl_easy_init();
-        if (!curl) { resp.error = "curl init failed"; return resp; }
-        std::string url = roots[ri] + path;
-        std::string out;
-        struct curl_slist* hdrs = nullptr;
-        hdrs = curl_slist_append(hdrs, "Accept: application/json");
-        hdrs = curl_slist_append(hdrs, "User-Agent: BatchDaddy-Desktop/0.1");
-        if (!body.empty()) hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
-        for (const auto& h : headers) hdrs = curl_slist_append(hdrs, h.c_str());
-        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 45L);
-        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-        if (method == "POST") {
-            curl_easy_setopt(curl, CURLOPT_POST, 1L);
-            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-            curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body.size());
-        } else if (method != "GET" && method != "HEAD") {
-            curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
-            if (!body.empty()) { curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str()); curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body.size()); }
-        }
-        CURLcode rc = curl_easy_perform(curl);
-        long status = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        curl_slist_free_all(hdrs);
-        curl_easy_cleanup(curl);
-        if (rc == CURLE_OK) {
-            resp.status = status; resp.body = out; resp.error.clear();
-            return resp;
-        }
-        resp.error = curl_easy_strerror(rc);
-        resp.status = 0; resp.body.clear();
-        if (ri + 1 < roots.size()) continue; // retry fallback host on network failure
-    }
-    return resp;
-}
+static std::string trimSlash(std::string s) { while (!s.empty() && s.back() == '/') s.pop_back(); return s; }
 static nlohmann::json parseJson(const std::string& s) {
     try { return nlohmann::json::parse(s); } catch (...) { return nlohmann::json::object(); }
 }
@@ -92,6 +18,59 @@ static std::string errDetail(const ApiResponse& r) {
     if (d.empty()) d = j.value("error", "");
     if (d.empty()) d = r.body.substr(0, 200);
     return "HTTP " + std::to_string(r.status) + ": " + d;
+}
+ApiClient::ApiClient(std::string primary, std::string fallback)
+    : primary_(std::move(primary)), fallback_(std::move(fallback)) {}
+static QNetworkRequest makeRequest(const QString& url, const std::string& body, const std::vector<std::string>& headers) {
+    QNetworkRequest req{QUrl(url)};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("Accept", "application/json");
+    req.setRawHeader("User-Agent", "BatchDaddy-Desktop/0.1");
+    if (!body.empty()) req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    for (const auto& h : headers) {
+        size_t p = h.find(':');
+        if (p == std::string::npos) continue;
+        req.setRawHeader(QByteArray(h.substr(0, p).c_str()), QByteArray(h.substr(p + 1).c_str()).trimmed());
+    }
+    return req;
+}
+static void waitReply(QNetworkReply* reply, int timeoutMs) {
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&] { reply->abort(); loop.quit(); });
+    timer.start(timeoutMs);
+    if (!reply->isFinished()) loop.exec();
+    timer.stop();
+}
+ApiResponse ApiClient::request(const std::string& method, const std::string& path,
+                               const std::string& body, const std::vector<std::string>& headers) {
+    ApiResponse resp;
+    std::vector<std::string> roots = {trimSlash(primary_)};
+    if (!fallback_.empty()) roots.push_back(trimSlash(fallback_));
+    for (size_t ri = 0; ri < roots.size(); ++ri) {
+        QNetworkAccessManager nam;
+        QString url = QString::fromStdString(roots[ri] + path);
+        QNetworkRequest req = makeRequest(url, body, headers);
+        QNetworkReply* reply = method == "POST"
+            ? nam.post(req, QByteArray::fromStdString(body))
+            : nam.get(req);
+        waitReply(reply, 45000);
+        int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QByteArray data = reply->readAll();
+        auto netErr = reply->error();
+        bool timedOut = netErr == QNetworkReply::OperationCanceledError || netErr == QNetworkReply::TimeoutError;
+        delete reply;
+        if (status > 0) {
+            resp.status = status; resp.body = data.toStdString(); resp.error.clear();
+            return resp;
+        }
+        resp.status = 0; resp.body.clear();
+        resp.error = timedOut ? "request timed out" : "network error";
+        if (ri + 1 < roots.size()) continue;
+    }
+    return resp;
 }
 bool ApiClient::registerWorker(AppConfig& cfg, const nlohmann::json& capabilities, const nlohmann::json& hardware,
                                const nlohmann::json& backends, const nlohmann::json& models,
@@ -154,35 +133,24 @@ bool ApiClient::postResult(const AppConfig& cfg, const std::string& jobId, const
 }
 bool ApiClient::taskInput(const AppConfig& cfg, const std::string& taskId, std::string& bytes, std::string& error) {
     std::vector<std::string> headers = {"X-Worker-Id: " + cfg.workerId, "X-Worker-Token: " + cfg.apiToken};
-    // use direct libcurl with longer timeout and binary response
     std::vector<std::string> roots = {trimSlash(primary_)};
     if (!fallback_.empty()) roots.push_back(trimSlash(fallback_));
     for (size_t ri = 0; ri < roots.size(); ++ri) {
-        CURL* curl = curl_easy_init();
-        if (!curl) { error = "curl init failed"; return false; }
-        std::string out;
-        struct curl_slist* hdrs = nullptr;
-        hdrs = curl_slist_append(hdrs, "User-Agent: BatchDaddy-Desktop/0.1");
-        for (const auto& h : headers) hdrs = curl_slist_append(hdrs, h.c_str());
-        std::string url = roots[ri] + "/api/worker/task-input/" + taskId;
-        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 180L);
-        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-        CURLcode rc = curl_easy_perform(curl);
-        long status = 0; curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        curl_slist_free_all(hdrs); curl_easy_cleanup(curl);
-        if (rc == CURLE_OK && status >= 200 && status < 300) { bytes = out; return true; }
-        if (rc == CURLE_OK) {
-            auto j = parseJson(out);
-            error = "HTTP " + std::to_string(status) + ": " + j.value("detail", out.substr(0, 120));
+        QNetworkAccessManager nam;
+        QNetworkRequest req = makeRequest(QString::fromStdString(roots[ri] + "/api/worker/task-input/" + taskId), "", headers);
+        req.setRawHeader("Accept", "*/*");
+        QNetworkReply* reply = nam.get(req);
+        waitReply(reply, 180000);
+        int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QByteArray data = reply->readAll();
+        delete reply;
+        if (status >= 200 && status < 300) { bytes = data.toStdString(); return true; }
+        if (status > 0) {
+            auto j = parseJson(data.toStdString());
+            error = "HTTP " + std::to_string(status) + ": " + j.value("detail", data.left(120).toStdString());
             return false;
         }
-        error = curl_easy_strerror(rc);
+        error = "network error downloading task input";
         if (ri + 1 >= roots.size()) return false;
     }
     return false;
@@ -206,41 +174,38 @@ bool ApiClient::submitModel(const AppConfig& cfg, nlohmann::json manifest, nlohm
 bool ApiClient::downloadFile(const std::string& url, const std::string& dest,
                              const std::function<void(long long, long long)>& progress,
                              std::string& error, bool resume) {
-    FILE* fp = nullptr;
-    long long existing = 0;
-    if (resume) {
-        fp = fopen(dest.c_str(), "ab");
-        if (fp) { fseek(fp, 0, SEEK_END); existing = ftell(fp); fseek(fp, 0, SEEK_SET); }
-    }
-    if (!fp) { fp = fopen(dest.c_str(), "wb"); existing = 0; }
-    if (!fp) { error = "cannot open output file"; return false; }
-    CURL* curl = curl_easy_init();
-    std::string errbuf(CURL_ERROR_SIZE, '\0');
-    ProgressCtx pctx{&progress, {}};
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "BatchDaddy-Desktop/0.1");
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 0L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf.data());
-    if (existing > 0) curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, (curl_off_t)existing);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
-        +[](char* ptr, size_t size, size_t nmemb, void* userdata) -> size_t {
-            return fwrite(ptr, size, nmemb, static_cast<FILE*>(userdata)) * size;
-        });
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xferCb);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &pctx);
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    CURLcode rc = curl_easy_perform(curl);
-    long status = 0; curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    curl_easy_cleanup(curl);
-    fflush(fp); fclose(fp);
-    if (rc != CURLE_OK) { error = errbuf[0] ? std::string(errbuf.c_str()) : curl_easy_strerror(rc); return false; }
+    (void)resume;
+    QFile f(QString::fromStdString(dest));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { error = "cannot open output file"; return false; }
+    QNetworkAccessManager nam;
+    QNetworkRequest req{QUrl(QString::fromStdString(url))};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("User-Agent", "BatchDaddy-Desktop/0.1");
+    QNetworkReply* reply = nam.get(req);
+    QEventLoop loop;
+    QTimer timer; timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&] { reply->abort(); loop.quit(); });
+    QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] {
+        QByteArray chunk = reply->readAll();
+        if (!chunk.isEmpty()) { f.write(chunk); f.flush(); }
+        if (progress) progress(f.size(), reply->header(QNetworkRequest::ContentLengthHeader).toLongLong());
+    });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, [&](qint64 rec, qint64 total) {
+        if (progress) progress((long long)rec, (long long)total);
+    });
+    timer.start(10 * 60 * 1000);
+    if (!reply->isFinished()) loop.exec();
+    timer.stop();
+    QByteArray rest = reply->readAll();
+    if (!rest.isEmpty()) f.write(rest);
+    f.flush(); f.close();
+    int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    auto err = reply->error();
+    delete reply;
+    if (err != QNetworkReply::NoError) { error = "download error"; return false; }
     if (status != 200 && status != 206) { error = "HTTP " + std::to_string(status); return false; }
+    if (progress) progress(f.size(), f.size());
     return true;
 }
 }

@@ -1,5 +1,0 @@
-{
-  "name": "batchdaddy-desktop",
-  "version-string": "0.1.0",
-  "dependencies": ["curl", "openssl", "nlohmann-json"]
-}

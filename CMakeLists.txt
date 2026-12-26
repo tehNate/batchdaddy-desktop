@@ -14,10 +14,7 @@ if(NOT EXISTS "${LLAMA_CPP_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "Set -DLLAMA_CPP_DIR=/path/to/llama.cpp")
 endif()
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Pdf)
-find_package(OpenSSL REQUIRED)
-find_package(CURL REQUIRED)
-find_package(nlohmann_json 3.2 REQUIRED)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Pdf Network)
 find_package(Vulkan QUIET)
 find_package(Threads REQUIRED)
 
@@ -67,6 +64,7 @@ target_include_directories(bdcore PUBLIC
     "${LLAMA_CPP_DIR}/common"
     "${LLAMA_CPP_DIR}/ggml/include"
     "${LLAMA_CPP_DIR}/tools/mtmd"
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 target_compile_definitions(bdcore PUBLIC
     BD_APP_VERSION="${PROJECT_VERSION}"
@@ -74,10 +72,7 @@ target_compile_definitions(bdcore PUBLIC
     $<$<BOOL:${BD_ENABLE_CUDA}>:BD_HAVE_CUDA=1>
 )
 target_link_libraries(bdcore PUBLIC
-    Qt6::Core Qt6::Gui Qt6::Pdf
-    OpenSSL::Crypto
-    CURL::libcurl
-    nlohmann_json::nlohmann_json
+    Qt6::Core Qt6::Gui Qt6::Pdf Qt6::Network
     mtmd llama-common llama ggml
     Threads::Threads
 )

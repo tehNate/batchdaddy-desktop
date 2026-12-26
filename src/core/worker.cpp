@@ -289,6 +289,8 @@ Worker::TaskOutcome Worker::executeDocMap(const nlohmann::json& task, const nloh
             {"page_count", payload.value("page_count", pageEnd)}, {"pages", pagesJ},
             {"full_text_sha256", canonicalHash(pages)}, {"analysis", analysis},
             {"engine", engine}, {"model", modelJ},
+            {"backend", selectedBackend_}, {"platform", info.platform},
+            {"gpu_name", selectedBackend_ == "cpu" ? "" : gpuName_},
             {"metrics", {{"ocr_ms", ocrMs}, {"llm_ms", llmMs}, {"total_ms", totalMs},
                          {"prompt_tokens", promptTokens}, {"generated_tokens", genTokens}, {"tokens_per_sec", tps}}},
             {"npu_claimed", false}
@@ -333,6 +335,8 @@ Worker::TaskOutcome Worker::executeDocReduce(const nlohmann::json& task, const n
             {"analysis", analysis},
             {"engine", {{"ocr", "none"}, {"pdf", "none"}, {"llm", "llama.cpp-" + selectedBackend_}}},
             {"model", {{"name", "Qwen3.5-0.8B-Q4_0.gguf"}, {"sha256", hasModel ? model.sha256 : ""}, {"backend", selectedBackend_}, {"npu_claimed", false}}},
+            {"backend", selectedBackend_}, {"platform", info.platform},
+            {"gpu_name", selectedBackend_ == "cpu" ? "" : gpuName_},
             {"metrics", {{"ocr_ms", 0.0}, {"llm_ms", metrics.value("prompt_ms", 0.0) + metrics.value("gen_ms", 0.0)},
                          {"total_ms", totalMs}, {"prompt_tokens", metrics.value("prompt_tokens", 0)},
                          {"generated_tokens", metrics.value("generated_tokens", 0)}, {"tokens_per_sec", metrics.value("tokens_per_sec", 0.0)}}},
