@@ -7,13 +7,16 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QCryptographicHash>
 #include <QUuid>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <vector>
 
 namespace bd {
 Worker::Worker(AppConfig cfg, QObject* parent)
@@ -42,7 +45,7 @@ nlohmann::json Worker::backendsJson() const {
     return a;
 }
 nlohmann::json Worker::capabilitiesJson(const std::vector<InstalledModel>& models) const {
-    nlohmann::json caps = nlohmann::json::array({"ocr_tesseract", "pdf_render", "llm_generate", "doc_ocr_desktop"});
+    nlohmann::json caps = nlohmann::json::array({"ocr_tesseract", "pdf_render", "llm_generate", "doc_ocr_desktop", "matmul_i32"});
     if (selectedBackend_ == "vulkan") caps.push_back("gpu_vulkan");
     else if (selectedBackend_ == "cuda") caps.push_back("gpu_cuda");
     else caps.push_back("cpu");
@@ -346,6 +349,52 @@ Worker::TaskOutcome Worker::executeDocReduce(const nlohmann::json& task, const n
     } catch (const std::exception& e) { out.error = e.what(); }
     return out;
 }
+Worker::TaskOutcome Worker::executeMatMulTask(const nlohmann::json& payload) {
+    TaskOutcome out;
+    try {
+        int m = payload.value("m", 0), n = payload.value("n", 0), k = payload.value("k", 0);
+        if (m < 1 || m > 192 || n < 1 || n > 192 || k < 1 || k > 192) throw std::runtime_error("matmul dimensions must be 1..192");
+        if (m * n > 65536) throw std::runtime_error("matmul output too large");
+        uint32_t seed = payload.contains("seed") ? payload["seed"].get<uint64_t>() & 0xFFFFFFFFu : 1u;
+        if (seed == 0) seed = 0x12345678u;
+        auto next = [&seed]() -> uint32_t {
+            seed ^= (seed << 13); seed ^= (seed >> 17); seed ^= (seed << 5);
+            return seed;
+        };
+        std::vector<int32_t> a((size_t)m * k), b((size_t)k * n);
+        for (auto& v : a) v = static_cast<int32_t>(next());
+        for (auto& v : b) v = static_cast<int32_t>(next());
+        std::vector<uint32_t> c((size_t)m * n, 0);
+        for (int i = 0; i < m; ++i) {
+            for (int p = 0; p < k; ++p) {
+                uint32_t av = static_cast<uint32_t>(a[(size_t)i * k + p]);
+                if (av == 0) continue;
+                for (int j = 0; j < n; ++j) {
+                    c[(size_t)i * n + j] += av * static_cast<uint32_t>(b[(size_t)p * n + j]);
+                }
+            }
+        }
+        QByteArray raw;
+        raw.resize(m * n * 4);
+        int off = 0;
+        for (uint32_t v : c) {
+            raw[off++] = char(v & 0xFF);
+            raw[off++] = char((v >> 8) & 0xFF);
+            raw[off++] = char((v >> 16) & 0xFF);
+            raw[off++] = char((v >> 24) & 0xFF);
+        }
+        std::string sha = QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex().toStdString();
+        nlohmann::json res = {{"sha256", sha}, {"m", m}, {"n", n}, {"k", k}};
+        out.ok = true;
+        out.jsonBody = res.dump();
+        out.kind = "MATMUL_I32";
+        out.detail = "verified INT32 matmul";
+    } catch (const std::exception& e) {
+        out.error = e.what();
+    }
+    return out;
+}
+
 Worker::TaskOutcome Worker::executeTask(const nlohmann::json& task, ApiClient& api, const DeviceInfo& info) {
     TaskOutcome out;
     try {
@@ -360,6 +409,7 @@ Worker::TaskOutcome Worker::executeTask(const nlohmann::json& task, ApiClient& a
         if (jobType.empty()) jobType = payload.value("job_type", payload.value("kind", ""));
         log("Task " + taskId + " job_type=" + jobType);
         if (jobType == "LLM_GENERATE") return executeLLM(task, payload, info);
+        if (jobType == "MATMUL_I32") return executeMatMulTask(payload);
         if (jobType == "DOC_OCR_ANALYZE") {
             std::string stage = payload.value("stage", "map");
             if (stage == "reduce") return executeDocReduce(task, payload, api, info);

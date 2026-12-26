@@ -47,6 +47,7 @@ private:
     bool runAnalysis(const nlohmann::json& analyze, const std::string& sourceText, bool isReduce,
                      const DeviceInfo& info, nlohmann::json& analysis, nlohmann::json& metrics, std::string& error);
     TaskOutcome executeTask(const nlohmann::json& task, ApiClient& api, const DeviceInfo& info);
+    TaskOutcome executeMatMulTask(const nlohmann::json& payload);
     TaskOutcome executeLLM(const nlohmann::json& task, const nlohmann::json& payload, const DeviceInfo& info);
     TaskOutcome executeDocMap(const nlohmann::json& task, const nlohmann::json& payload, ApiClient& api, const DeviceInfo& info);
     TaskOutcome executeDocReduce(const nlohmann::json& task, const nlohmann::json& payload, ApiClient& api, const DeviceInfo& info);
