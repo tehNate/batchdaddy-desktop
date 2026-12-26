@@ -37,7 +37,7 @@ jobs:
           path: dist/BatchDaddy-Desktop-0.1.0-linux-x86_64.tar.gz
 
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - name: Install Qt 6.4.2 (MSVC 2019 64-bit) with QtPdf

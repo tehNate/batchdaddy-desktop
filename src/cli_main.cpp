@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
         bd::ModelManager mgr(bd::configDir(), cfg.modelsDir);
         std::string err;
         bool ok = mgr.verifyBuiltin(has("--vision"), has("--download"),
-            [](long long done, long long total) { if (total > 0) std::cerr << "\r" << (done * 100 / total) << "%" << std::flush; },
+            [] (long long done, long long total) { static long long last = -1; if (total > 0) { long long p = done * 100 / total; if (p != last) { last = p; std::cerr << "\r" << p << "%" << std::flush; } } },
             [](const std::string& s) { std::cerr << s << std::endl; }, err);
         std::cout << (ok ? "VERIFY_OK" : ("VERIFY_FAIL: " + err)) << std::endl;
         return ok ? 0 : 1;
