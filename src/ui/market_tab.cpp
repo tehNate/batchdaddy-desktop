@@ -2,6 +2,8 @@
 #include "core/api_client.h"
 #include "core/config.h"
 #include <QComboBox>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -45,9 +47,12 @@ QString projectLine(const json& p, bool inQueue) {
     double reward = p.value("reward_per_task", 0.0);
     int done = p.value("tasks_done", 0), total = p.value("tasks_total", 0), open = p.value("tasks_open", 0);
     std::string policy = p.value("join_policy", "");
+    std::string cat = p.value("category", "");
+    std::string autoMode = p.value("automation_mode", "one_shot");
     QString joined = p.value("joined", false) ? "[joined]" : "";
-    return QString("%1%2 %3 — %4 · %5/task · %6/%7 done (%8 open) · %9")
-        .arg(inQueue ? "★ " : "", QString::fromStdString(vis).toUpper())
+    return QString("%1%2 [%3 · %4] %5 — %6 · %7/task · %8/%9 done (%10 open) · %11")
+        .arg(inQueue ? "★ " : "", QString::fromStdString(vis).toUpper(),
+             QString::fromStdString(cat), QString::fromStdString(autoMode))
         .arg(QString::fromStdString(title), QString::fromStdString(pool))
         .arg(reward, 0, 'f', 2).arg(done).arg(total).arg(open)
         .arg(QString("%1 %2").arg(QString::fromStdString(policy), joined));
@@ -79,6 +84,16 @@ MarketTab::MarketTab(QWidget* parent) : QWidget(parent) {
     poolRow->addWidget(new QLabel("Company pools:"));
     poolRow->addWidget(pools_, 1);
     poolRow->addWidget(joinPoolBtn);
+    poolRow->addWidget(new QLabel("Job type:"));
+    categories_ = new QComboBox;
+    categories_->addItem("All job types", "");
+    poolRow->addWidget(categories_);
+    auto* profileBtn = new QPushButton("My profile ↗");
+    connect(profileBtn, &QPushButton::clicked, this, []() {
+        bd::AppConfig cfg = bd::loadConfig();
+        QDesktopServices::openUrl(QUrl(QString::fromStdString(cfg.fallbackUrl.empty() ? cfg.trackerUrl : cfg.fallbackUrl) + "/profile"));
+    });
+    poolRow->addWidget(profileBtn);
     root->addLayout(poolRow);
 
     auto* lists = new QHBoxLayout;
@@ -264,17 +279,21 @@ MarketTab::MarketTab(QWidget* parent) : QWidget(parent) {
         });
     });
 
+    connect(categories_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refresh(); });
     refresh();
 }
 
 void MarketTab::refresh() {
     QPointer<MarketTab> self(this);
     bd::AppConfig cfg = bd::loadConfig();
-    std::thread([self, cfg]() {
+    std::string cat = categories_ ? categories_->currentData().toString().toStdString() : "";
+    std::thread([self, cfg, cat]() {
         bd::ApiClient api(cfg.trackerUrl, cfg.fallbackUrl);
         auto wh = workerHeaders(cfg);
         json bundle; std::string err;
-        auto r = api.request("GET", "/api/market/projects?limit=100", "", wh);
+        std::string path = "/api/market/projects?limit=100";
+        if (!cat.empty()) path += "&category=" + cat;
+        auto r = api.request("GET", path, "", wh);
         if (r.ok()) { auto j = json::parse(r.body, nullptr, false); bundle["projects"] = j.is_object() ? j.value("projects", json::array()) : json::array(); }
         else err = "Marketplace: " + detailOf(r);
         if (!wh.empty()) {
@@ -286,6 +305,8 @@ void MarketTab::refresh() {
         }
         auto p = api.request("GET", "/api/market/pools", "");
         if (p.ok()) { auto j = json::parse(p.body, nullptr, false); bundle["pools"] = j.is_object() ? j.value("pools", json::array()) : json::array(); }
+        auto cr = api.request("GET", "/api/market/categories", "");
+        if (cr.ok()) { auto j = json::parse(cr.body, nullptr, false); bundle["categories"] = j.is_object() ? j.value("categories", json::array()) : json::array(); }
         QMetaObject::invokeMethod(self.data(), [self, bundle, err]() {
             if (self) self->refreshUi(bundle, err);
         }, Qt::QueuedConnection);
@@ -335,6 +356,19 @@ void MarketTab::refreshUi(const json& bundle, const std::string& err) {
             item->setData(Qt::UserRole, QString::fromStdString("pending:" + p.value("project_id", "")));
             pending_->addItem(item);
         }
+    }
+    // categories
+    if (bundle.contains("categories") && bundle["categories"].is_array()) {
+        QString curCat = categories_->currentData().toString();
+        categories_->blockSignals(true);
+        categories_->clear();
+        categories_->addItem("All job types", "");
+        for (const auto& c : bundle["categories"])
+            categories_->addItem(QString("%1 (%2)").arg(QString::fromStdString(c.value("label", "")), QString::fromStdString(c.value("slug", ""))),
+                                 QString::fromStdString(c.value("slug", "")));
+        int ci = categories_->findData(curCat);
+        categories_->setCurrentIndex(ci >= 0 ? ci : 0);
+        categories_->blockSignals(false);
     }
     // pools
     pools_->clear();

@@ -1,12 +1,14 @@
 # BatchDaddy Desktop
 
+**v0.4.0** adds BatchBay job-type filters + category/automation badges, profile link, and links worker registration/heartbeat to your CoCo account (`account_token`) so tasks and ratings roll up to your BatchDaddy profile.
+
 **v0.3.0** adds **Projects & Queue** (BatchBay): browse joinable projects and pools, redeem private-project invite codes (`BD-XXXX-XXXX`), manage your cart/queue (reorder/remove), and a **ModelDock** section in Models & OCR to browse, download, verify and import public/pool models from the tracker registry. CLI: `batchdaddy-cli --publish-model file.gguf --account-token … --model-id … --version 1.0.0 --visibility private|public|pool`.
 
 **v0.2.0** adds the **Chat** tab: talk to local Qwen (free, CPU/Vulkan/CUDA) or send BATCH-paid turns to tracker workers, and let the assistant draft **BatchPlan** cards you can validate, estimate and deploy to the tracker (LLM feeds, document OCR jobs, multi-stage projects). Link your CoCo account from the Chat tab to share the BATCH chat balance with the web and NPU King.
 
 Cross-platform **C++17 + Qt 6** desktop worker for the BatchDaddy tracker. It runs the same protocol as NPU King on Android — register, join company, heartbeat, claim tasks, verify results, earn company coins — with desktop GPU/CPU inference, Tesseract OCR, and model management.
 
-## Features (0.3.0)
+## Features (0.4.0)
 
 - **Tracker worker:** primary tracker `https://batch.coco.cc` with fallback `https://batch.cocoio.cc`; register/heartbeat/poll/claim/result; durable local outbox for offline results.
 - **Models:** Qwen3.5-0.8B GGUF (same as NPU King) download from Hugging Face with GitHub Release mirror fallback; SHA-256 + size + GGUF-header verification; **Verify / Repair** self-heals bad downloads by deleting and re-downloading from the next mirror; custom GGUF import.

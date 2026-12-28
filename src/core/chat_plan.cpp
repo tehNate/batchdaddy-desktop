@@ -5,6 +5,8 @@ namespace bd {
 
 static const char* kSchema =
     "BatchPlan v1 JSON: {\"version\":1,\"title\":str,\"summary\":str,"
+    "\"category\":\"ocr|research|data_compilation|crawling|data_extraction|summarization|classification|translation|model_evaluation|model_training|general_inference|compute_benchmark\","
+    "\"automation_mode\":\"one_shot|standing|scheduled|crawler\","
     "\"company_slug\":str,\"inputs\":[{\"id\":str,\"kind\":\"items\"|\"files\"|\"text\","
     "\"label\":str,\"hint\":str}],\"stages\":[{\"id\":str,\"name\":str,"
     "\"job_type\":\"LLM_GENERATE\"|\"DOC_OCR_ANALYZE\",\"mode\":\"feed\"|\"batch\","

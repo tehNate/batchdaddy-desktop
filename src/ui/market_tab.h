@@ -23,6 +23,7 @@ private:
     QListWidget* projects_ = nullptr;
     QListWidget* queue_ = nullptr;
     QComboBox* pools_ = nullptr;
+    QComboBox* categories_ = nullptr;
     QLineEdit* invite_ = nullptr;
     QLabel* status_ = nullptr;
     QPushButton* addBtn_ = nullptr;

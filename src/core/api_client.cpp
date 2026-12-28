@@ -135,6 +135,7 @@ bool ApiClient::registerWorker(AppConfig& cfg, const nlohmann::json& capabilitie
         {"capabilities", capabilities}, {"app_version", appVersion}, {"models", models},
         {"platform", platform}, {"device_class", deviceClass}, {"hardware", hardware}, {"backends", backends}
     };
+    if (!cfg.accountToken.empty()) body["account_token"] = cfg.accountToken;
     auto r = request("POST", "/api/worker/register", body.dump());
     if (!r.ok()) { error = errDetail(r); return false; }
     out = parseJson(r.body);
@@ -159,6 +160,7 @@ bool ApiClient::heartbeat(const AppConfig& cfg, const std::string& status, const
         {"capabilities", capabilities}, {"app_version", appVersion}, {"models", models},
         {"platform", platform}, {"device_class", "desktop"}, {"hardware", hardware}, {"backends", backends}
     };
+    if (!cfg.accountToken.empty()) body["account_token"] = cfg.accountToken;
     auto r = request("POST", "/api/worker/heartbeat", body.dump());
     if (!r.ok()) { error = errDetail(r); return false; }
     return true;
