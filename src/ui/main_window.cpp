@@ -1,4 +1,5 @@
 #include "ui/main_window.h"
+#include "ui/chat_tab.h"
 #include "core/api_client.h"
 #include "core/ocr.h"
 #include <QApplication>
@@ -66,6 +67,18 @@ void MainWindow::buildTabs() {
     auto* outer = new QVBoxLayout(central);
     tabs_ = new QTabWidget(central);
     tabs_->addTab(buildWorkerTab(), "Worker");
+    chatTab_ = new ChatTab(&manager_, cfg_, [this](const bd::AppConfig& c) {
+        cfg_.accountToken = c.accountToken;
+        cfg_.chatMode = c.chatMode;
+        cfg_.chatSystemPrompt = c.chatSystemPrompt;
+        cfg_.chatMaxTokens = c.chatMaxTokens;
+        cfg_.chatTemperature = c.chatTemperature;
+        bd::saveConfig(cfg_);
+        if (accountToken_) accountToken_->setText(QString::fromStdString(cfg_.accountToken));
+        if (chatMaxTokens_) chatMaxTokens_->setValue(cfg_.chatMaxTokens);
+    }, central);
+    connect(chatTab_, &ChatTab::logMessage, this, &MainWindow::appendLog);
+    tabs_->addTab(chatTab_, "Chat");
     tabs_->addTab(buildModelsTab(), "Models & OCR");
     tabs_->addTab(buildSettingsTab(), "Settings");
     outer->addWidget(tabs_, 3);
@@ -174,6 +187,9 @@ QWidget* MainWindow::buildSettingsTab() {
     auto* v = new QVBoxLayout(w);
     auto* box = new QGroupBox("Tracker, worker & inference settings");
     auto* f = new QFormLayout(box);
+    accountToken_ = new QLineEdit; accountToken_->setEchoMode(QLineEdit::Password);
+    accountToken_->setPlaceholderText("CoCo account token (use Chat → Link CoCo account)");
+    chatMaxTokens_ = new QSpinBox; chatMaxTokens_->setRange(64, 1024); chatMaxTokens_->setValue(512);
     tracker_ = new QLineEdit; fallback_ = new QLineEdit; companySlug_ = new QLineEdit;
     companyToken_ = new QLineEdit; companyToken_->setEchoMode(QLineEdit::Password);
     payout_ = new QLineEdit; payout_->setPlaceholderText("CoCo Mainnet SS58 payout address");
@@ -193,6 +209,8 @@ QWidget* MainWindow::buildSettingsTab() {
     f->addRow("Fallback tracker URL", fallback_);
     f->addRow("Company slug", companySlug_);
     f->addRow("Company token (optional, custom model submit)", companyToken_);
+    f->addRow("CoCo account token (chat / paid jobs)", accountToken_);
+    f->addRow("Chat max tokens (local & tracker)", chatMaxTokens_);
     f->addRow("SS58 payout address", payout_);
     f->addRow("Device name", deviceName_);
     f->addRow("Backend", backend_);
@@ -217,6 +235,8 @@ void MainWindow::loadFields() {
     fallback_->setText(QString::fromStdString(cfg_.fallbackUrl));
     companySlug_->setText(QString::fromStdString(cfg_.companySlug));
     companyToken_->setText(QString::fromStdString(cfg_.companyToken));
+    accountToken_->setText(QString::fromStdString(cfg_.accountToken));
+    chatMaxTokens_->setValue(cfg_.chatMaxTokens);
     payout_->setText(QString::fromStdString(cfg_.payoutAddress));
     deviceName_->setText(QString::fromStdString(cfg_.deviceName));
     modelDir_->setText(QString::fromStdString(cfg_.modelsDir));
@@ -237,6 +257,8 @@ bd::AppConfig MainWindow::collectSettings() const {
     c.fallbackUrl = fallback_->text().trimmed().toStdString();
     c.companySlug = companySlug_->text().trimmed().toStdString();
     c.companyToken = companyToken_->text().trimmed().toStdString();
+    c.accountToken = accountToken_->text().trimmed().toStdString();
+    c.chatMaxTokens = chatMaxTokens_->value();
     c.payoutAddress = payout_->text().trimmed().toStdString();
     c.deviceName = deviceName_->text().trimmed().toStdString();
     c.modelsDir = modelDir_->text().trimmed().toStdString();
@@ -252,6 +274,7 @@ void MainWindow::saveSettings() {
     if (worker_ && worker_->isRunning()) { appendLog("Stop the worker before changing settings."); return; }
     cfg_ = collectSettings();
     bd::saveConfig(cfg_);
+    if (chatTab_) chatTab_->setConfig(cfg_);
     appendLog("Settings saved.");
     refreshInstalled();
 }
@@ -305,7 +328,7 @@ void MainWindow::refreshCatalog() {
 }
 void MainWindow::setBusy(bool busy, const QString& text) {
     installBtn_->setEnabled(!busy); verifyBtn_->setEnabled(!busy);
-    tabs_->setTabEnabled(2, !busy);
+    tabs_->setTabEnabled(3, !busy);
     progressLabel_->setText(text);
     if (!busy) QApplication::restoreOverrideCursor();
     else QApplication::setOverrideCursor(Qt::WaitCursor);

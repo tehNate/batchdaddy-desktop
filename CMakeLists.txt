@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(BatchDaddyDesktop VERSION 0.1.1 LANGUAGES C CXX)
+project(BatchDaddyDesktop VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,6 +60,7 @@ add_library(bdcore STATIC
     src/core/model_manager.cpp
     src/core/ocr.cpp
     src/core/qwen_engine.cpp
+    src/core/chat_plan.cpp
     src/core/worker.cpp
 )
 target_include_directories(bdcore PUBLIC
@@ -87,6 +88,7 @@ endif()
 add_executable(batchdaddy-desktop
     src/main.cpp
     src/ui/main_window.cpp
+    src/ui/chat_tab.cpp
 )
 target_link_libraries(batchdaddy-desktop PRIVATE bdcore Qt6::Widgets)
 

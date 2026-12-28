@@ -32,6 +32,11 @@ AppConfig loadConfig() {
         c.workerId = s(j, "workerId");
         c.apiToken = s(j, "apiToken");
         c.backend = s(j, "backend", "auto");
+        c.accountToken = s(j, "accountToken");
+        c.chatMode = s(j, "chatMode", "local");
+        c.chatSystemPrompt = s(j, "chatSystemPrompt");
+        c.chatMaxTokens = j.value("chatMaxTokens", 512);
+        c.chatTemperature = j.value("chatTemperature", 0.3);
         c.modelsDir = s(j, "modelsDir");
         c.tesseractBin = s(j, "tesseractBin");
         c.tessdataDir = s(j, "tessdataDir");
@@ -49,6 +54,9 @@ bool saveConfig(const AppConfig& c) {
         {"payoutAddress", c.payoutAddress}, {"deviceName", c.deviceName},
         {"deviceId", c.deviceId}, {"deviceSecret", c.deviceSecret},
         {"workerId", c.workerId}, {"apiToken", c.apiToken}, {"backend", c.backend},
+        {"accountToken", c.accountToken}, {"chatMode", c.chatMode},
+        {"chatSystemPrompt", c.chatSystemPrompt}, {"chatMaxTokens", c.chatMaxTokens},
+        {"chatTemperature", c.chatTemperature},
         {"modelsDir", c.modelsDir}, {"tesseractBin", c.tesseractBin}, {"tessdataDir", c.tessdataDir},
         {"threads", c.threads}, {"gpuLayers", c.gpuLayers}, {"pollSeconds", c.pollSeconds},
         {"autoStart", c.autoStart}

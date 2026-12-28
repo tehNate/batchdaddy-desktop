@@ -3,6 +3,7 @@
 #include "core/model_manager.h"
 #include "core/ocr.h"
 #include "core/qwen_engine.h"
+#include "core/chat_plan.h"
 #include "core/worker.h"
 #include <QCoreApplication>
 #include <QFile>
@@ -10,6 +11,8 @@
 #include <csignal>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <algorithm>
 #include <vector>
 static volatile std::sig_atomic_t g_stop = 0;
 static void onSig(int) { g_stop = 1; }
@@ -55,6 +58,59 @@ int main(int argc, char** argv) {
         bool ok = ocrDocument(std::string(data.data(), data.size()), "", start, end, opts, pages, err);
         if (!ok) { std::cerr << "OCR_FAIL: " << err << std::endl; return 1; }
         for (auto& p : pages) std::cout << "--- page " << p.page << " (" << p.latency_ms << " ms) ---\n" << p.text << "\n";
+        return 0;
+    }
+    if (has("--chat-smoke")) {
+        std::string modelPath = val("--chat-smoke");
+        std::string backend = has("--backend") ? cfg.backend : "cpu";
+        if (backend == "auto") backend = "cpu";
+        int gpuLayers = backend == "cpu" ? 0 : 99;
+        auto lr = coco::qwenLoadEx(modelPath, "", 2048, 4, 256, gpuLayers, backend);
+        if (!lr.ok) { std::cerr << "LOAD_FAIL: " << lr.error << std::endl; return 1; }
+        std::vector<coco::QwenChatMessage> msgs = {
+            {"system", "You are a terse test assistant. Reply in one short sentence."},
+            {"user", "Say exactly: OK"},
+        };
+        int streamed = 0;
+        coco::QwenChatOptions opts; opts.maxTokens = 24; opts.temperature = 0.0f; opts.topP = 0.9f;
+        auto r1 = coco::qwenChat(msgs, opts, [&](const std::string& delta) { std::cout << delta << std::flush; ++streamed; return true; });
+        std::cout << std::endl;
+        bool ok1 = r1.ok && !r1.cancelled && streamed > 0 && r1.text.find("OK") != std::string::npos;
+        msgs.push_back({"assistant", r1.text});
+        msgs.push_back({"user", "Now reply with exactly: DONE"});
+        int streamed2 = 0;
+        auto r2 = coco::qwenChat(msgs, opts, [&](const std::string& delta) { std::cout << delta << std::flush; ++streamed2; return true; });
+        std::cout << std::endl;
+        bool ok2 = r2.ok && streamed2 > 0 && r2.text.find("DONE") != std::string::npos;
+        // cancellation path: callback rejects immediately
+        int cancelStreamed = 0;
+        auto r3 = coco::qwenChat(msgs, opts, [&](const std::string&) { ++cancelStreamed; return false; });
+        bool ok3 = r3.ok && (r3.cancelled || cancelStreamed <= 1);
+        std::cout << "CHAT_SMOKE " << ((ok1 && ok2 && ok3) ? "OK" : "FAIL") << " turn1=" << r1.statsJson
+                  << " turn2_backend=" << (r2.ok ? "ok" : r2.error) << " cancel=" << (r3.cancelled ? "yes" : "no") << std::endl;
+        coco::qwenFree();
+        return (ok1 && ok2 && ok3) ? 0 : 1;
+    }
+    if (has("--chat")) {
+        std::string modelPath = val("--chat");
+        std::string backend = has("--backend") ? cfg.backend : "cpu";
+        if (backend == "auto") backend = "cpu";
+        int gpuLayers = backend == "cpu" ? 0 : 99;
+        auto lr = coco::qwenLoadEx(modelPath, "", 4096, std::max(2, std::min(8, (int)std::thread::hardware_concurrency() - 1)), 512, gpuLayers, backend);
+        if (!lr.ok) { std::cerr << "LOAD_FAIL: " << lr.error << std::endl; return 1; }
+        std::vector<coco::QwenChatMessage> msgs = {{"system", bd::defaultChatSystemPrompt()}};
+        std::cout << "BatchDaddy local chat (" << backend << "). Type /exit to quit." << std::endl;
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            if (line == "/exit" || line == "/quit") break;
+            if (line.empty()) continue;
+            msgs.push_back({"user", line});
+            coco::QwenChatOptions opts; opts.maxTokens = cfg.chatMaxTokens; opts.temperature = (float)cfg.chatTemperature; opts.topP = 0.9f;
+            auto r = coco::qwenChat(msgs, opts, [](const std::string& delta) { std::cout << delta << std::flush; return true; });
+            std::cout << std::endl;
+            if (r.ok) msgs.push_back({"assistant", r.text}); else std::cerr << "error: " << r.error << std::endl;
+        }
+        coco::qwenFree();
         return 0;
     }
     if (has("--test-qwen")) {

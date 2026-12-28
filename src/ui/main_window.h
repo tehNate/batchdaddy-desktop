@@ -17,6 +17,8 @@
 #include <QTabWidget>
 #include <memory>
 
+class ChatTab;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -65,6 +67,8 @@ private:
     QPushButton* installBtn_ = nullptr;
     QPushButton* verifyBtn_ = nullptr;
     // settings
+    QLineEdit* accountToken_ = nullptr;
+    QSpinBox* chatMaxTokens_ = nullptr;
     QLineEdit* tracker_ = nullptr;
     QLineEdit* fallback_ = nullptr;
     QLineEdit* companySlug_ = nullptr;
@@ -80,5 +84,6 @@ private:
     QCheckBox* autoStart_ = nullptr;
     // logs
     QPlainTextEdit* logView_ = nullptr;
+    ChatTab* chatTab_ = nullptr;
     QTableWidget* taskTable_ = nullptr;
 };

@@ -20,6 +20,9 @@ public:
     ApiResponse request(const std::string& method, const std::string& path,
                         const std::string& body = "",
                         const std::vector<std::string>& headers = {});
+    ApiResponse uploadMultipart(const std::string& path, const std::string& field,
+                                const std::vector<std::pair<std::string, std::string>>& files,
+                                const std::vector<std::string>& headers = {});
     bool registerWorker(AppConfig& cfg, const nlohmann::json& capabilities,
                         const nlohmann::json& hardware, const nlohmann::json& backends,
                         const nlohmann::json& models, const std::string& platform,

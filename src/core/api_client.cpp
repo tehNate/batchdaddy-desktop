@@ -1,6 +1,8 @@
 #include "core/api_client.h"
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
+#include <QHttpMultiPart>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -53,10 +55,60 @@ ApiResponse ApiClient::request(const std::string& method, const std::string& pat
         QNetworkAccessManager nam;
         QString url = QString::fromStdString(roots[ri] + path);
         QNetworkRequest req = makeRequest(url, body, headers);
-        QNetworkReply* reply = method == "POST"
-            ? nam.post(req, QByteArray::fromStdString(body))
-            : nam.get(req);
+        QNetworkReply* reply = nullptr;
+        if (method == "POST") reply = nam.post(req, QByteArray::fromStdString(body));
+        else if (method == "PUT") reply = nam.put(req, QByteArray::fromStdString(body));
+        else if (method == "DELETE") reply = nam.sendCustomRequest(req, "DELETE", QByteArray::fromStdString(body));
+        else reply = nam.get(req);
         waitReply(reply, 45000);
+        int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QByteArray data = reply->readAll();
+        auto netErr = reply->error();
+        bool timedOut = netErr == QNetworkReply::OperationCanceledError || netErr == QNetworkReply::TimeoutError;
+        delete reply;
+        if (status > 0) {
+            resp.status = status; resp.body = data.toStdString(); resp.error.clear();
+            return resp;
+        }
+        resp.status = 0; resp.body.clear();
+        resp.error = timedOut ? "request timed out" : "network error";
+        if (ri + 1 < roots.size()) continue;
+    }
+    return resp;
+}
+ApiResponse ApiClient::uploadMultipart(const std::string& path, const std::string& field,
+                                       const std::vector<std::pair<std::string, std::string>>& files,
+                                       const std::vector<std::string>& headers) {
+    ApiResponse resp;
+    std::vector<std::string> roots = {trimSlash(primary_)};
+    if (!fallback_.empty()) roots.push_back(trimSlash(fallback_));
+    for (size_t ri = 0; ri < roots.size(); ++ri) {
+        QNetworkAccessManager nam;
+        auto* multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        for (const auto& f : files) {
+            auto* file = new QFile(QString::fromStdString(f.first));
+            if (!file->open(QIODevice::ReadOnly)) { delete file; continue; }
+            QHttpPart part;
+            QString disp = QString("form-data; name=\"%1\"; filename=\"%2\"")
+                .arg(QString::fromStdString(field), QFileInfo(file->fileName()).fileName());
+            part.setHeader(QNetworkRequest::ContentDispositionHeader, disp);
+            part.setHeader(QNetworkRequest::ContentTypeHeader, QString("application/octet-stream"));
+            part.setBodyDevice(file);
+            file->setParent(multi);
+            multi->append(part);
+        }
+        QNetworkRequest req{QUrl(QString::fromStdString(roots[ri] + path))};
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setRawHeader("Accept", "application/json");
+        req.setRawHeader("User-Agent", "BatchDaddy-Desktop/0.2");
+        for (const auto& h : headers) {
+            size_t p = h.find(':');
+            if (p == std::string::npos) continue;
+            req.setRawHeader(QByteArray(h.substr(0, p).c_str()), QByteArray(h.substr(p + 1).c_str()).trimmed());
+        }
+        QNetworkReply* reply = nam.post(req, multi);
+        multi->setParent(reply);
+        waitReply(reply, 120000);
         int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         QByteArray data = reply->readAll();
         auto netErr = reply->error();
