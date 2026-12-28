@@ -354,6 +354,7 @@ struct ChatTab::Private {
         bool r = running.load();
         sendBtn->setEnabled(!r);
         stopBtn->setEnabled(r);
+        stopBtn->setText("Stop");
         newBtn->setEnabled(!r);
         mode->setEnabled(!r);
     }
