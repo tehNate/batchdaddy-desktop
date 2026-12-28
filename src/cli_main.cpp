@@ -2,11 +2,14 @@
 #include "core/device_info.h"
 #include "core/model_manager.h"
 #include "core/ocr.h"
+#include "core/api_client.h"
 #include "core/qwen_engine.h"
 #include "core/chat_plan.h"
 #include "core/worker.h"
 #include <QCoreApplication>
 #include <QFile>
+#include <QCryptographicHash>
+#include <QFileInfo>
 #include <QTimer>
 #include <csignal>
 #include <iostream>
@@ -58,6 +61,84 @@ int main(int argc, char** argv) {
         bool ok = ocrDocument(std::string(data.data(), data.size()), "", start, end, opts, pages, err);
         if (!ok) { std::cerr << "OCR_FAIL: " << err << std::endl; return 1; }
         for (auto& p : pages) std::cout << "--- page " << p.page << " (" << p.latency_ms << " ms) ---\n" << p.text << "\n";
+        return 0;
+    }
+    if (has("--publish-model")) {
+        // BatchDaddy Desktop 0.3.0: publish a GGUF to ModelDock (chunked upload, SQLite registry on 110).
+        std::string file = val("--publish-model");
+        if (has("--account-token")) cfg.accountToken = val("--account-token");
+        if (has("--company-token")) cfg.companyToken = val("--company-token");
+        if (has("--company-slug")) cfg.companySlug = val("--company-slug");
+        if (has("--model-id")) { /* parsed below */ }
+        std::string modelId = val("--model-id", "");
+        std::string name = val("--name", val("--model-name", QFileInfo(QString::fromStdString(file)).completeBaseName().toStdString()));
+        std::string version = val("--version", val("--model-version", "1.0.0"));
+        std::string visibility = val("--visibility", "private");
+        std::string description = val("--description", "");
+        std::string license = val("--license", "");
+        std::string baseModel = val("--base-model", "");
+        std::string role = val("--role", "text_model");
+        std::vector<std::string> headers;
+        if (!cfg.accountToken.empty()) headers.push_back("X-Account-Token: " + cfg.accountToken);
+        else if (!cfg.companyToken.empty() && !cfg.companySlug.empty()) {
+            headers.push_back("X-Company-Token: " + cfg.companyToken);
+            headers.push_back("X-Company-Slug: " + cfg.companySlug);
+        }
+        if (headers.empty()) { std::cerr << "PUBLISH_FAIL: provide --account-token or --company-token + --company-slug (or set them in config)" << std::endl; return 1; }
+        QFile f(QString::fromStdString(file));
+        if (!f.open(QIODevice::ReadOnly)) { std::cerr << "PUBLISH_FAIL: cannot open " << file << std::endl; return 1; }
+        QByteArray data = f.readAll();
+        f.close();
+        if (data.size() < 4 || data.left(4) != "GGUF") { std::cerr << "PUBLISH_FAIL: not a GGUF file" << std::endl; return 1; }
+        std::string sha = QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex().toStdString();
+        bd::ApiClient api(cfg.trackerUrl, cfg.fallbackUrl);
+        nlohmann::json req = {
+            {"name", name}, {"version", version}, {"visibility", visibility},
+            {"description", description}, {"license", license}, {"base_model", baseModel},
+            {"files", nlohmann::json::array({{{"name", QFileInfo(QString::fromStdString(file)).fileName().toStdString()},
+                                              {"role", role}, {"size", (long long)data.size()}, {"sha256", sha}}})}
+        };
+        if (!modelId.empty()) req["model_id"] = modelId;
+        if (!cfg.companySlug.empty() && visibility == "pool") req["company_slug"] = cfg.companySlug;
+        auto r = api.request("POST", "/api/modeldock/versions", req.dump(), headers);
+        auto j = nlohmann::json::parse(r.body, nullptr, false);
+        if (!r.ok() || !j.is_object()) {
+            std::string d = j.is_object() && j.contains("detail") && j["detail"].is_string() ? j["detail"].get<std::string>() : r.body.substr(0, 200);
+            std::cerr << "PUBLISH_FAIL: create version HTTP " << r.status << ": " << d << std::endl;
+            return 1;
+        }
+        std::string versionId = j.value("version_id", "");
+        std::string detectedModelId = j.value("model", nlohmann::json::object()).value("id", modelId);
+        auto up = j["uploads"][0];
+        std::string uploadId = up.value("upload_id", "");
+        int chunkSize = up.value("chunk_size", 4 * 1024 * 1024);
+        int chunks = up.value("chunks_total", 0);
+        std::cerr << "Uploading " << data.size() / 1048576.0 << " MB in " << chunks << " chunk(s)…" << std::endl;
+        for (int i = 0; i < chunks; ++i) {
+            QByteArray chunk = data.mid((int)((long long)i * chunkSize), chunkSize);
+            std::string body(chunk.constData(), (size_t)chunk.size());
+            auto cr = api.request("PUT", "/api/modeldock/uploads/" + uploadId + "/chunks/" + std::to_string(i), body, headers);
+            if (!cr.ok()) {
+                std::cerr << "PUBLISH_FAIL: chunk " << i << " HTTP " << cr.status << ": " << cr.body.substr(0, 200) << std::endl;
+                return 1;
+            }
+            if (chunks <= 20 || i % 10 == 0 || i == chunks - 1) std::cerr << "  chunk " << (i + 1) << "/" << chunks << std::endl;
+        }
+        auto comp = api.request("POST", "/api/modeldock/uploads/" + uploadId + "/complete", "{}", headers);
+        auto cj = nlohmann::json::parse(comp.body, nullptr, false);
+        if (!comp.ok() || !cj.is_object()) {
+            std::string d = cj.is_object() && cj.contains("detail") && cj["detail"].is_string() ? cj["detail"].get<std::string>() : comp.body.substr(0, 300);
+            std::cerr << "PUBLISH_FAIL: complete HTTP " << comp.status << ": " << d << std::endl;
+            return 1;
+        }
+        auto pub = api.request("POST", "/api/modeldock/versions/" + versionId + "/publish", "{}", headers);
+        auto pj = nlohmann::json::parse(pub.body, nullptr, false);
+        if (!pub.ok() || !pj.is_object()) {
+            std::string d = pj.is_object() && pj.contains("detail") && pj["detail"].is_string() ? pj["detail"].get<std::string>() : pub.body.substr(0, 300);
+            std::cerr << "PUBLISH_FAIL: publish HTTP " << pub.status << ": " << d << std::endl;
+            return 1;
+        }
+        std::cout << "PUBLISH_OK " << pj.dump() << std::endl;
         return 0;
     }
     if (has("--chat-smoke")) {

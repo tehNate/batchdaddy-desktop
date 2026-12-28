@@ -1,5 +1,13 @@
 #include "ui/main_window.h"
 #include "ui/chat_tab.h"
+#include "ui/market_tab.h"
+#include "core/qwen_engine.h"
+#include <QCryptographicHash>
+#include <QThread>
+#include <QDir>
+#include <QFile>
+#include <QPointer>
+#include <algorithm>
 #include "core/api_client.h"
 #include "core/ocr.h"
 #include <QApplication>
@@ -16,6 +24,10 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QThread>
+#include <QDir>
+#include <QFile>
+#include <QPointer>
+#include <algorithm>
 #include <QTimer>
 #include <QTime>
 #include <QVBoxLayout>
@@ -79,6 +91,9 @@ void MainWindow::buildTabs() {
     }, central);
     connect(chatTab_, &ChatTab::logMessage, this, &MainWindow::appendLog);
     tabs_->addTab(chatTab_, "Chat");
+    marketTab_ = new MarketTab(central);
+    connect(marketTab_, &MarketTab::logMessage, this, &MainWindow::appendLog);
+    tabs_->addTab(marketTab_, "Projects & Queue");
     tabs_->addTab(buildModelsTab(), "Models & OCR");
     tabs_->addTab(buildSettingsTab(), "Settings");
     outer->addWidget(tabs_, 3);
@@ -180,6 +195,22 @@ QWidget* MainWindow::buildModelsTab() {
     cf->addRow("Download URL", customUrl_);
     cf->addRow(customRow);
     v->addWidget(customBox);
+
+    auto* mdBox = new QGroupBox("ModelDock — public & pool models (tracker registry, no GitHub)");
+    auto* mv = new QVBoxLayout(mdBox);
+    mdList_ = new QListWidget;
+    mdList_->setMaximumHeight(130);
+    auto* mdRow = new QHBoxLayout;
+    auto* mdRefresh = new QPushButton("Refresh ModelDock catalog");
+    auto* mdInstall = new QPushButton("Download & install selected");
+    mdProgress_ = new QProgressBar; mdProgress_->setRange(0, 100); mdProgress_->setValue(0); mdProgress_->setVisible(false);
+    mdStatus_ = new QLabel("ModelDock: click Refresh to list public/pool models for your linked worker/account.");
+    mdStatus_->setWordWrap(true);
+    connect(mdRefresh, &QPushButton::clicked, this, &MainWindow::refreshModelDock);
+    connect(mdInstall, &QPushButton::clicked, this, &MainWindow::installModelDock);
+    mdRow->addWidget(mdRefresh); mdRow->addWidget(mdInstall); mdRow->addStretch();
+    mv->addWidget(mdList_); mv->addLayout(mdRow); mv->addWidget(mdProgress_); mv->addWidget(mdStatus_);
+    v->addWidget(mdBox);
     return w;
 }
 QWidget* MainWindow::buildSettingsTab() {
@@ -328,7 +359,7 @@ void MainWindow::refreshCatalog() {
 }
 void MainWindow::setBusy(bool busy, const QString& text) {
     installBtn_->setEnabled(!busy); verifyBtn_->setEnabled(!busy);
-    tabs_->setTabEnabled(3, !busy);
+    tabs_->setTabEnabled(4, !busy);
     progressLabel_->setText(text);
     if (!busy) QApplication::restoreOverrideCursor();
     else QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -387,4 +418,133 @@ void MainWindow::submitCustom() {
     bool ok = manager_.registerCustomModel(found, customUrl_->text().trimmed().toStdString(), cfg, [this](const std::string& s) { appendLog(QString::fromStdString(s)); }, out, err);
     if (!ok) QMessageBox::warning(this, "Submit failed", QString::fromStdString(err));
     else appendLog("Custom model submitted to tracker: " + QString::fromStdString(out.dump()));
+}
+
+static std::vector<std::string> modeldockHeaders(const bd::AppConfig& cfg) {
+    if (!cfg.accountToken.empty()) return {"X-Account-Token: " + cfg.accountToken};
+    if (!cfg.companyToken.empty() && !cfg.companySlug.empty())
+        return {"X-Company-Token: " + cfg.companyToken, "X-Company-Slug: " + cfg.companySlug};
+    if (!cfg.workerId.empty() && !cfg.apiToken.empty())
+        return {"X-Worker-Id: " + cfg.workerId, "X-Worker-Token: " + cfg.apiToken};
+    return {};
+}
+
+void MainWindow::refreshModelDock() {
+    if (!mdList_) return;
+    bd::AppConfig cfg = collectSettings();
+    auto headers = modeldockHeaders(cfg);
+    mdStatus_->setText("Loading ModelDock catalog…");
+    QPointer<MainWindow> self(this);
+    std::thread([self, cfg, headers]() {
+        bd::ApiClient api(cfg.trackerUrl, cfg.fallbackUrl);
+        auto r = api.request("GET", "/api/modeldock/models?limit=100", "", headers);
+        json j = json::parse(r.body, nullptr, false);
+        QString msg;
+        std::vector<std::pair<QString, QString>> items;
+        if (!r.ok()) msg = QString("ModelDock: HTTP %1 %2").arg(r.status).arg(QString::fromStdString(j.is_object() && j.contains("detail") && j["detail"].is_string() ? j["detail"].get<std::string>() : r.error));
+        else {
+            auto models = j.value("models", json::array());
+            for (const auto& m : models) {
+                double mb = m.value("size_bytes", 0LL) / 1048576.0;
+                QString label = QString("[%1] %2 %3 — %4 MB · %5 file(s) · %6 download(s)%7")
+                    .arg(QString::fromStdString(m.value("visibility", "")).toUpper())
+                    .arg(QString::fromStdString(m.value("name", "")), QString::fromStdString(m.value("latest_version", "")))
+                    .arg(mb, 0, 'f', 1).arg((int)m.value("files", json::array()).size())
+                    .arg(m.value("downloads", 0))
+                    .arg(m.value("company_slug", "").empty() ? QString() : QString(" · pool %1").arg(QString::fromStdString(m.value("company_slug", ""))));
+                items.push_back({label, QString::fromStdString(m.dump())});
+            }
+            msg = QString("ModelDock: %1 model(s) available.").arg(items.size());
+        }
+        QMetaObject::invokeMethod(self.data(), [self, msg, items]() {
+            if (!self || !self->mdList_) return;
+            self->mdList_->clear();
+            for (const auto& it : items) {
+                auto* li = new QListWidgetItem(it.first);
+                li->setData(Qt::UserRole, it.second);
+                self->mdList_->addItem(li);
+            }
+            self->mdStatus_->setText(msg);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void MainWindow::installModelDock() {
+    auto* item = mdList_ ? mdList_->currentItem() : nullptr;
+    if (!item) { QMessageBox::information(this, "Select a model", "Pick a ModelDock model in the list first."); return; }
+    json model = json::parse(item->data(Qt::UserRole).toString().toStdString(), nullptr, false);
+    if (!model.is_object()) return;
+    bd::AppConfig cfg = collectSettings();
+    auto headers = modeldockHeaders(cfg);
+    if (headers.empty()) { QMessageBox::information(this, "No tracker identity", "Link a CoCo account (Chat tab), set a company token, or start the worker once to download pool/private models."); return; }
+    std::string modelId = model.value("id", "");
+    std::string modelName = model.value("name", modelId);
+    json files = model.value("files", json::array());
+    if (files.empty()) { QMessageBox::information(this, "No files", "This model has no published files yet."); return; }
+    mdProgress_->setVisible(true); mdProgress_->setValue(0);
+    mdStatus_->setText("Downloading " + QString::fromStdString(modelName) + "…");
+    QPointer<MainWindow> self(this);
+    bd::ModelManager* mgr = &manager_;
+    std::string baseDir = bd::configDir() + "/modeldock_tmp/" + modelId;
+    QDir().mkpath(QString::fromStdString(baseDir));
+    std::thread([self, cfg, headers, modelId, modelName, files, mgr, baseDir]() {
+        bd::ApiClient api(cfg.trackerUrl, cfg.fallbackUrl);
+        QString status;
+        bool ok = true;
+        QStringList extras;
+        for (const auto& f : files) {
+            std::string fname = f.value("name", "model.gguf");
+            std::string role = f.value("role", "text_model");
+            long long size = f.value("size", 0LL);
+            std::string sha = f.value("sha256", "");
+            std::string url = f.value("download_url", "");
+            if (url.empty() || !f.contains("file_id")) continue;
+            if (url.find("/api/modeldock/files/") == std::string::npos && f.contains("file_id"))
+                url = "/api/modeldock/files/" + f["file_id"].get<std::string>();
+            std::string dest = baseDir + "/" + fname;
+            auto r = api.downloadToFile(url, dest, headers, [self, fname](long long done, long long total) {
+                if (total <= 0) return;
+                int pct = (int)(done * 100 / total);
+                QMetaObject::invokeMethod(self.data(), [self, pct, fname]() {
+                    if (!self) return;
+                    if (self->mdProgress_) self->mdProgress_->setValue(std::min(100, pct));
+                    if (self->mdStatus_) self->mdStatus_->setText(QString("Downloading %1… %2%").arg(QString::fromStdString(fname)).arg(pct));
+                }, Qt::QueuedConnection);
+            });
+            if (!r.ok()) {
+                ok = false;
+                std::string d = r.error.empty() ? "download failed" : r.error;
+                status = QString("Download failed for %1: %2").arg(QString::fromStdString(fname), QString::fromStdString(d));
+                break;
+            }
+            if (!bd::ModelManager::validateFile(dest, size, sha)) {
+                ok = false;
+                status = QString("Verification failed for %1 (size/SHA-256 mismatch).").arg(QString::fromStdString(fname));
+                break;
+            }
+            if (role == "text_model") {
+                std::string err; bd::InstalledModel out;
+                if (!mgr->importCustomModel(dest, modelName, modelId, {}, out, err)) {
+                    ok = false; status = QString("Import failed: %1").arg(QString::fromStdString(err)); break;
+                }
+            } else {
+                std::string extraDest = mgr->modelsDir() + "/" + modelId + "-" + fname;
+                QFile::remove(QString::fromStdString(extraDest));
+                QFile::copy(QString::fromStdString(dest), QString::fromStdString(extraDest));
+                extras << QString::fromStdString(fname);
+            }
+        }
+        if (ok && status.isEmpty()) {
+            status = QString("Installed ModelDock model %1 (%2)%3").arg(QString::fromStdString(modelName), QString::fromStdString(modelId))
+                .arg(extras.isEmpty() ? QString() : QString(" — extra files: %1").arg(extras.join(", ")));
+        }
+        QMetaObject::invokeMethod(self.data(), [self, ok, status]() {
+            if (!self) return;
+            if (self->mdProgress_) self->mdProgress_->setVisible(false);
+            if (self->mdStatus_) self->mdStatus_->setText(status);
+            self->appendLog(status);
+            if (ok) self->refreshInstalled();
+            else QMessageBox::warning(self, "ModelDock install", status);
+        }, Qt::QueuedConnection);
+    }).detach();
 }

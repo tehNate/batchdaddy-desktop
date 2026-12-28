@@ -260,4 +260,58 @@ bool ApiClient::downloadFile(const std::string& url, const std::string& dest,
     if (progress) progress(f.size(), f.size());
     return true;
 }
+
+ApiResponse ApiClient::downloadToFile(const std::string& path, const std::string& dest,
+                                      const std::vector<std::string>& headers,
+                                      const std::function<void(long long, long long)>& progress) {
+    ApiResponse resp;
+    std::vector<std::string> roots = {trimSlash(primary_)};
+    if (!fallback_.empty()) roots.push_back(trimSlash(fallback_));
+    for (size_t ri = 0; ri < roots.size(); ++ri) {
+        QFile f(QString::fromStdString(dest));
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { resp.error = "cannot open output file"; return resp; }
+        QNetworkAccessManager nam;
+        QNetworkRequest req{QUrl(QString::fromStdString(roots[ri] + path))};
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setRawHeader("User-Agent", "BatchDaddy-Desktop/0.3");
+        for (const auto& h : headers) {
+            size_t p = h.find(':');
+            if (p == std::string::npos) continue;
+            req.setRawHeader(QByteArray(h.substr(0, p).c_str()), QByteArray(h.substr(p + 1).c_str()).trimmed());
+        }
+        QNetworkReply* reply = nam.get(req);
+        QEventLoop loop;
+        QTimer timer; timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &loop, [&] { reply->abort(); loop.quit(); });
+        QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] {
+            QByteArray chunk = reply->readAll();
+            if (!chunk.isEmpty()) { f.write(chunk); f.flush(); }
+            if (progress) progress(f.size(), reply->header(QNetworkRequest::ContentLengthHeader).toLongLong());
+        });
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        timer.start(20 * 60 * 1000);
+        if (!reply->isFinished()) loop.exec();
+        timer.stop();
+        QByteArray rest = reply->readAll();
+        if (!rest.isEmpty()) f.write(rest);
+        f.flush(); f.close();
+        int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        auto err = reply->error();
+        delete reply;
+        if (status > 0) {
+            resp.status = status;
+            if (status == 200 || status == 206) {
+                resp.error.clear();
+                if (progress) progress(f.size(), f.size());
+                return resp;
+            }
+            resp.error = "HTTP " + std::to_string(status);
+            return resp;
+        }
+        resp.status = 0;
+        resp.error = (err == QNetworkReply::OperationCanceledError || err == QNetworkReply::TimeoutError) ? "request timed out" : "network error";
+        if (ri + 1 < roots.size()) continue;
+    }
+    return resp;
+}
 }

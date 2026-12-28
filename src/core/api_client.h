@@ -23,6 +23,10 @@ public:
     ApiResponse uploadMultipart(const std::string& path, const std::string& field,
                                 const std::vector<std::pair<std::string, std::string>>& files,
                                 const std::vector<std::string>& headers = {});
+    // Stream a GET path (relative to the tracker root) to a local file with auth headers.
+    ApiResponse downloadToFile(const std::string& path, const std::string& dest,
+                               const std::vector<std::string>& headers,
+                               const std::function<void(long long, long long)>& progress);
     bool registerWorker(AppConfig& cfg, const nlohmann::json& capabilities,
                         const nlohmann::json& hardware, const nlohmann::json& backends,
                         const nlohmann::json& models, const std::string& platform,

@@ -18,6 +18,7 @@
 #include <memory>
 
 class ChatTab;
+class MarketTab;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -36,6 +37,8 @@ private slots:
     void updateStatus(const QString& s);
     void onTaskFinished(const QString& jobType, const QString& taskId, const QString& kind, const QString& detail);
     void refreshInstalled();
+    void refreshModelDock();
+    void installModelDock();
 private:
     void buildTabs();
     QWidget* buildWorkerTab();
@@ -56,6 +59,9 @@ private:
     QPushButton* startBtn_ = nullptr;
     // models tab
     QListWidget* catalogList_ = nullptr;
+    QListWidget* mdList_ = nullptr;
+    QLabel* mdStatus_ = nullptr;
+    QProgressBar* mdProgress_ = nullptr;
     QListWidget* installedList_ = nullptr;
     QLineEdit* customPath_ = nullptr;
     QLineEdit* customName_ = nullptr;
@@ -85,5 +91,6 @@ private:
     // logs
     QPlainTextEdit* logView_ = nullptr;
     ChatTab* chatTab_ = nullptr;
+    MarketTab* marketTab_ = nullptr;
     QTableWidget* taskTable_ = nullptr;
 };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(BatchDaddyDesktop VERSION 0.2.0 LANGUAGES C CXX)
+project(BatchDaddyDesktop VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -89,6 +89,7 @@ add_executable(batchdaddy-desktop
     src/main.cpp
     src/ui/main_window.cpp
     src/ui/chat_tab.cpp
+    src/ui/market_tab.cpp
 )
 target_link_libraries(batchdaddy-desktop PRIVATE bdcore Qt6::Widgets)
 
